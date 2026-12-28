@@ -5,6 +5,8 @@ on:
   workflow_dispatch:
 concurrency:
   group: bot
+permissions:
+  contents: write
 jobs:
   run:
     runs-on: ubuntu-latest
