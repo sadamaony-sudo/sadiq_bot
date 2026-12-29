@@ -2307,6 +2307,34 @@ def any_models_available() -> bool:
                for ki in range(len(PROVIDERS[pi]["keys"])))
 
 
+# حد طول البرومبت لكل مزود، بالحروف. جرو بيرفض أي طلب أكبر من حصته في الدقيقة
+# (٧-٨ آلاف توكن) وبيرجع 413، والبرومبت العربي بتاعنا أطول من كده بكتير —
+# فكان بيترفض في كل رسالة والسعة كلها بتقع على جيميني لوحده.
+PROVIDER_MAX_CHARS = {"groq": 9000, "openrouter": 24000}
+
+
+def _fit_messages(messages: list, provider_name: str) -> list:
+    """بيقصر رسالة السيستم على قد المزود، عشان الطلب الكبير يترفض.
+
+    بيقص من الآخر — يعني الذاكرة ونتايج البحث والـ kb — ويسيب الأصل:
+    الشخصية والقواعد واللغة. وبيقص عند آخر سطر كامل مش في نص جملة.
+    """
+    cap = PROVIDER_MAX_CHARS.get(provider_name)
+    if not cap or not messages:
+        return messages
+    out = []
+    for m in messages:
+        content = m.get("content")
+        if m.get("role") != "system" or not isinstance(content, str) or len(content) <= cap:
+            out.append(m)
+            continue
+        cut = content.rfind("\n\n", 0, cap)
+        if cut < cap // 2:
+            cut = cap
+        out.append({**m, "content": content[:cut].rstrip()})
+    return out
+
+
 async def _run_models(messages: list, on_delta=None, max_tokens: int = 0) -> str:
     """بيجرب كل المزودين وكل موديلاتهم بالترتيب.
 
@@ -2359,7 +2387,8 @@ async def _run_models(messages: list, on_delta=None, max_tokens: int = 0) -> str
                     for attempt in range(max(1, ATTEMPTS_PER_MODEL)):
                         if time.monotonic() >= deadline:
                             break
-                        payload = {"model": model, "messages": messages, "temperature": 0.85}
+                        payload = {"model": model, "temperature": 0.85,
+                                   "messages": _fit_messages(messages, provider["name"])}
                         if max_tokens:
                             payload["max_tokens"] = max_tokens
                         wants_reasoning = (model == HELIUM_MODEL or "gpt-oss" in model)
