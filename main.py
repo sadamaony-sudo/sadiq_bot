@@ -2689,6 +2689,21 @@ ASK_FOOD = ("عايز تاكل إيه؟ طعمية، فول، فراخ، كشر�
 _food_ctx = {}          # chat_id -> {"area": str, "ts": float}
 
 
+# العكس: من الإنجليزي للعربي، عشان نقدر ندوّر بالاسم العربي كمان.
+FOOD_AR = {}
+for _ar, _en in FOOD_MAP.items():
+    FOOD_AR.setdefault(_en, _ar)
+
+
+def _food_hit(row: dict, food: str) -> bool:
+    """هل المكان ده فعلاً بيقدّم الأكل اللي اتطلب؟"""
+    if not food:
+        return True
+    terms = [(food or "").replace("_", " ").lower(), FOOD_AR.get(food, "").lower()]
+    blob = ((row.get("name") or "") + " " + (row.get("cuisine") or "")).lower()
+    return any(t and t in blob for t in terms)
+
+
 def food_term(text: str) -> str:
     """بيدوّر على نوع الأكل في الكلام ويرجع الاسم الإنجليزي أو فاضي."""
     low = (text or "").lower()
@@ -2803,13 +2818,22 @@ async def find_places(area: str, kind: str = "restaurant", *,
             return {"text": _maps_fallback(area, food), "places": []}
 
     kind_re = "cafe|restaurant|fast_food" if kind == "cafe" else "restaurant|fast_food|cafe"
-    data = {"elements": []}
+    _els = []
     for radius in (7000, 25000):
+        _food_terms = [t for t in (food, FOOD_AR.get(food, "")) if t]
+        _food_re = "|".join(re.escape(t) for t in _food_terms)
+        _name_q = ""
+        if _food_re:
+            # الأكل المصري زي الكشري مش دايمًا متسجل كـ cuisine، بس اسم المكان
+            # نفسه بيبقى فيه الكلمة. فبندوّر بالاسم كمان مش بالتصنيف بس.
+            _name_q = ('node(around:%d,%f,%f)["name"~"%s",i];'
+                       'way(around:%d,%f,%f)["name"~"%s",i];') % (
+                           radius, lat, lon, _food_re, radius, lat, lon, _food_re)
         query = ("[out:json][timeout:25];("
                  'node(around:%d,%f,%f)["amenity"~"%s"];'
                  'way(around:%d,%f,%f)["amenity"~"%s"];'
-                 ");out center 60;") % (radius, lat, lon, kind_re,
-                                        radius, lat, lon, kind_re)
+                 "%s);out center 60;") % (radius, lat, lon, kind_re,
+                                          radius, lat, lon, kind_re, _name_q)
         try:
             async with httpx.AsyncClient(timeout=40.0, headers=hdr) as client:
                 resp = await client.post("https://overpass-api.de/api/interpreter",
@@ -2820,8 +2844,13 @@ async def find_places(area: str, kind: str = "restaurant", *,
         except Exception:
             log.debug("خريطة الأماكن فشلت.", exc_info=True)
             continue
-        if data.get("elements"):
+        _els.extend(data.get("elements") or [])
+        # لو مفيش أكل مطلوب، أول نطاق بيرجّع حاجة كفاية. لو فيه أكل مطلوب
+        # (كشري، سمك…) بندوّر في النطاقين مع بعض، لأن المكان اللي بيعمله
+        # ممكن يكون أبعد من ٧ كم.
+        if _els and not food:
             break
+    data = {"elements": _els}
     if not data.get("elements"):
         return {"text": _maps_fallback(shown, food), "places": []}
 
@@ -2853,18 +2882,29 @@ async def find_places(area: str, kind: str = "restaurant", *,
             "hours": str(tags.get("opening_hours") or "").strip(),
             "cuisine": str(tags.get("cuisine") or "").replace(";", " / ").strip(),
         })
+    # النطاقين بيرجّعوا نفس الأماكن، فبنشيل المكرر قبل العرض.
+    _seen = set()
+    _uniq = []
+    for _r in rows:
+        _k = (_r["name"], round(_r["lat"], 4), round(_r["lon"], 4))
+        if _k in _seen:
+            continue
+        _seen.add(_k)
+        _uniq.append(_r)
+    rows = _uniq
     if not rows:
         return {"text": _maps_fallback(shown, food), "places": []}
     def _score(row):
-        name = (row["name"] or "").lower()
-        cui = (row["cuisine"] or "").lower()
-        hit = 0 if (food and (food.replace("_", " ") in cui or food in cui
-                              or food in name)) else 1
-        return (hit, row["dist"])
+        return (0 if _food_hit(row, food) else 1, row["dist"])
 
     rows.sort(key=_score)
     top = rows[:6]
-    lines = ["أماكن الأكل القريبة من " + shown + ":"]
+    _asked = (FOOD_AR.get(food) or food or "").strip()
+    if food and not any(_food_hit(r, food) for r in top):
+        lines = ["مفيش " + _asked + " مسجّل على الخريطة قريب من " + shown +
+                 ". دي أقرب أماكن تانية:"]
+    else:
+        lines = ["أماكن الأكل القريبة من " + shown + ":"]
     for r in top:
         bits = [r["name"]]
         if r["cuisine"]:
