@@ -4896,6 +4896,21 @@ async def maybe_sticker(message: Message, text: str) -> None:
         log.debug("الستيكر مش راضي يتبعت.", exc_info=True)
 
 
+async def react_own(bot, chat_id: int, message_id: int, text: str) -> None:
+    """رياكشن على رد البوت نفسه — قلب أو حزن أو ضحك على قد الكلام."""
+    if not ENABLE_REACTIONS or not message_id:
+        return
+    found = _EMOJI_FIND_RE.findall(text or "")
+    for emoji in ((found[0] if found else "❤️"), "❤️"):
+        try:
+            await bot.set_message_reaction(
+                chat_id=chat_id, message_id=message_id,
+                reaction=[ReactionTypeEmoji(emoji=emoji)])
+            return
+        except Exception as exc:
+            log.debug("رياكشن الرد %s مش مقبول: %s", emoji, exc)
+
+
 async def send_long(message: Message, text: str, reply_markup=None) -> None:
     sticker_hint = ""
     match = _STICKER_RE.search(text or "")
@@ -4904,15 +4919,20 @@ async def send_long(message: Message, text: str, reply_markup=None) -> None:
         sticker_hint = match.group(1).strip()
         text = _STICKER_RE.sub("", text).strip()
     chunks = split_message(text)
+    sent_last = None
     for index, chunk in enumerate(chunks):
         last = (index == len(chunks) - 1)
         try:
-            await message.answer(chunk, reply_markup=reply_markup if last else None)
+            sent_last = await message.answer(
+                chunk, reply_markup=reply_markup if last else None)
         except TelegramForbiddenError:
             # المستخدم قافل البوت — بنعلّم عليه ونكمل
             set_setting(message.chat.id, blocked=1)
             log.info("المستخدم %s قافل البوت.", message.chat.id)
             return
+    if sent_last is not None:
+        await react_own(message.bot, message.chat.id,
+                        getattr(sent_last, "message_id", 0), text)
     if wants_sticker:
         sticker = pick_sticker(sticker_hint)
         if sticker:
