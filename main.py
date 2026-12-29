@@ -2983,7 +2983,7 @@ async def _wiki_summary(query: str) -> str:
                     "https://" + lang + ".wikipedia.org/w/api.php",
                     params={"action": "query", "format": "json", "list": "search",
                             "srsearch": q, "srlimit": 1},
-                    headers={"User-Agent": "SadiqElShidda/1.0"})
+                    headers={"User-Agent": WIKI_UA})
                 if resp.status_code != 200:
                     continue
                 hits = ((resp.json().get("query") or {}).get("search") or [])
@@ -2995,7 +2995,7 @@ async def _wiki_summary(query: str) -> str:
                 resp2 = await client.get(
                     "https://" + lang + ".wikipedia.org/api/rest_v1/page/summary/"
                     + url_quote(title.replace(" ", "_")),
-                    headers={"User-Agent": "SadiqElShidda/1.0"})
+                    headers={"User-Agent": WIKI_UA})
                 if resp2.status_code != 200:
                     continue
                 extract = str(resp2.json().get("extract") or "").strip()
@@ -5431,6 +5431,27 @@ def image_query(text: str) -> str:
     return " ".join(words)[:120].strip()
 
 
+# ويكيميديا بترفض أي وكيل (User-Agent) مش مكتوب فيه وسيلة تواصل، وبترجع 403.
+# ده كان بيكسّر البحث عن الصور كلها.
+WIKI_UA = "SadiqElShiddaBot/1.0 (+https://t.me/SadiqElShiddaBot)"
+
+
+def _name_matches(query: str, candidate: str) -> bool:
+    """هل اللي رجع فعلاً هو اللي اتطلب؟ أحسن من صورة غلط لشخص تاني."""
+    q = normalize_ar(query or "").lower().replace("_", " ").strip()
+    c = normalize_ar(candidate or "").lower().replace("_", " ").strip()
+    if not q or not c:
+        return False
+    if q in c or c in q:
+        return True
+    qb = q[2:] if q.startswith("ال") and len(q) > 4 else q
+    cb = c[2:] if c.startswith("ال") and len(c) > 4 else c
+    if qb and (qb in c or qb in cb or cb in qb):
+        return True
+    words = [w for w in qb.split() if len(w) > 2]
+    return bool(words) and all(w in cb for w in words)
+
+
 def _query_variants(q: str) -> list:
     """كل الأشكال اللي ممكن حد يكتب بيها الاسم: بالـ"ال" ومن غيرها، وحروف متطابقة."""
     q = (q or "").strip()
@@ -5482,7 +5503,7 @@ async def _wiki_image(query: str) -> Optional[str]:
     if not q:
         return None
     variants = _query_variants(q)
-    headers = {"User-Agent": "SadiqElShidda/1.0 (telegram bot)"}
+    headers = {"User-Agent": WIKI_UA}
     for lang, limit in (("ar", 3), ("en", 2)):
         for term in variants[:limit]:
             try:
@@ -5497,6 +5518,8 @@ async def _wiki_image(query: str) -> Optional[str]:
                         continue
                     pages = ((resp.json().get("query") or {}).get("pages") or {})
                     for page in pages.values():
+                        if not _name_matches(q, page.get("title") or ""):
+                            continue
                         thumb = (page.get("thumbnail") or {}).get("source") or ""
                         if thumb.startswith("http"):
                             return thumb
@@ -5519,15 +5542,19 @@ async def find_image(query: str) -> Optional[str]:
     if _wiki:
         _img_cache[_key] = _wiki
         return _wiki
-    headers = {"User-Agent": "SadiqElShidda/1.0"}
+    headers = {"User-Agent": WIKI_UA}
     try:
         async with httpx.AsyncClient(timeout=12.0) as client:
             resp = await client.get("https://api.openverse.org/v1/images/",
-                                    params={"q": query, "page_size": 6}, headers=headers)
+                                    params={"q": query, "page_size": 10}, headers=headers)
             if resp.status_code == 200:
                 for item in (resp.json().get("results") or []):
                     url = item.get("url") or ""
                     if not url.startswith("http") or url.lower().endswith(".svg"):
+                        continue
+                    label = " ".join(str(item.get(k) or "") for k in
+                                     ("title", "creator", "tags"))
+                    if not _name_matches(query, label):
                         continue
                     if int(item.get("width") or 0) >= 300:
                         _img_cache[_key] = url
@@ -5544,6 +5571,8 @@ async def find_image(query: str) -> Optional[str]:
             if resp.status_code == 200:
                 pages = ((resp.json().get("query") or {}).get("pages") or {})
                 for page in pages.values():
+                    if not _name_matches(query, page.get("title") or ""):
+                        continue
                     info = (page.get("imageinfo") or [{}])[0]
                     url = info.get("thumburl") or info.get("url") or ""
                     if url.startswith("http"):
