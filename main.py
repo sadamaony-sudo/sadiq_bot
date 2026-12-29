@@ -189,8 +189,9 @@ SYSTEM_PROMPT = """
 - اعرض ٣ لـ ٦ أماكن بالكتير، وابدأ بالأقرب. ومتقولش أسماء من دماغك.
 - واسأله سؤال واحد بس في الآخر: "عايز أكلة إيه؟" أو "تحب قعدة هادية ولا زحمة؟" —
   عشان تضيّق الاختيار لو حب.
-- لو الأماكن اللي وصلت مش مناسبة أو قليلة، قول ده بصراحة وقوله يدور على جوجل
-  مابس، لأن الخريطة المفتوحة مش كل حاجة فيها متسجلة.
+- لو الأماكن اللي وصلت مش مناسبة أو قليلة، اعرض اللي موجود وقول إن فيه أماكن
+  تانية ممكن مش متسجلة. متبعتش المستخدم يدور بنفسه على جوجل، اللينك بيتبعت مع
+  القايمة لوحده.
 
 الصور — ابعت صور بجد:
 - لو حد طلب صورة حاجة أو شخص أو مكان ("عايز صورة كذا"، "هاتلي صورة كذا")،
@@ -198,6 +199,23 @@ SYSTEM_PROMPT = """
 - لو حد طلب صورة دوا، الصورة بتروح له. قوله كمان اسم الدوا العلمي والتجاري وشكله
   (قرص، شراب، لبوس، مرهم) وجرعته، وقوله يوريه للصيدلي عشان يجيبه.
 - لو مش لاقي صورة، قول "مش لاقي صورة واضحة" واقترح إنه يدور باسم تاني.
+- لو حد طلب صورة (بالكلام أو بصوت)، اكتب في آخر ردك سطر لوحده بالشكل ده بالظبط:
+  [[IMAGE: اسم الحاجة أو الشخص أو المكان]]
+  والبوت هيجيب الصورة ويبعتها لوحده. متقولش في كلامك إنك هتبعتها.
+
+- لو حد سأل عن الطقس ومفيش طقس في السيستم، اكتب في آخر ردك سطر لوحده:
+  [[WEATHER: اسم المدينة]]
+  والبوت هيجيب الطقس ويبعته.
+
+- لو حد طلب مطاعم أو أكل أو كافيهات في منطقة معينة، اكتب في آخر ردك سطر لوحده:
+  [[PLACES: المنطقة | نوع الأكل]]
+  مثال: [[PLACES: الغردقة | سمك]] أو [[PLACES: المعادي | ]]
+  والبوت هيجيب الأماكن ويبعت اللوكيشنات لوحده.
+- لو حد سأل عن مكان معيّن بالاسم وعايز يعرف فين (مطعم، كافيه، مول، فندق، صيدلية)،
+  اكتب في آخر ردك سطر لوحده بالشكل ده:
+  [[LOC: اسم المكان]]
+  والبوت هيجيب اللوكيشن ويبعته. ومتقولش "روح هاته من جوجل".
+- لو حد قال "انا جعان" ومش محدد ياكل إيه، اسأله "عايز تاكل إيه؟" بس، من غير علامة.
 
 الأدوية والصحة:
 - لو حد قال "أنا تعبان" أو وصف أعراض، امشي بالترتيب ده:
@@ -2684,6 +2702,51 @@ def _km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * r * math.asin(math.sqrt(a))
 
 
+MAPS_HDR = {"User-Agent": "SadiqElShidda/1.0 (telegram bot)"}
+
+
+def _maps_fallback(place: str, food: str = "") -> str:
+    """لينك خريطة جوجل جاهز بدل ما نقول للمستخدم دور بنفسك."""
+    q = (str(place or "").strip() + " " + str(food or "").replace("_", " ")).strip()
+    if not q:
+        q = "مطاعم"
+    return ("مفيش أماكن مسجّلة على الخريطة المفتوحة قريبة من " + q +
+            ". دي خريطة جوجل لنفس البحث:\n"
+            "https://www.google.com/maps/search/?api=1&query=" + url_quote(q))
+
+
+async def _geo_lookup(name: str, limit: int = 1):
+    """بيدوّر على اسم منطقة أو مكان على الخريطة، وبيرجّع hits أو None.
+
+    بيجرّب مصر الأول، وبعدين بالاسم + مصر، وبعدين الاسم لوحده — عشان الأسماء
+    المصرية متطابقش حتة تانية في العالم.
+    """
+    name = (name or "").strip()
+    if not name:
+        return None
+    tries = [{"q": name, "countrycodes": "eg"},
+             {"q": name + " مصر", "countrycodes": "eg"},
+             {"q": name}]
+    for base in tries:
+        params = dict(base)
+        params["format"] = "json"
+        params["limit"] = limit
+        params["accept-language"] = "ar"
+        try:
+            async with httpx.AsyncClient(timeout=15.0, headers=MAPS_HDR) as client:
+                resp = await client.get(
+                    "https://nominatim.openstreetmap.org/search", params=params)
+                if resp.status_code != 200:
+                    continue
+                hits = resp.json() or []
+        except Exception:
+            log.debug("تحديد المكان فشل: %s", name, exc_info=True)
+            continue
+        if hits:
+            return hits
+    return None
+
+
 async def find_places(area: str, kind: str = "restaurant", *,
                       lat: float = 0.0, lon: float = 0.0, food: str = "") -> dict:
     """أماكن الأكل القريبة من منطقة أو من نقطة — من خريطة OpenStreetMap.
@@ -2692,45 +2755,44 @@ async def find_places(area: str, kind: str = "restaurant", *,
     """
     area = (area or "").strip()
     shown = area
-    hdr = {"User-Agent": "SadiqElShidda/1.0 (telegram bot)"}
+    hdr = MAPS_HDR
     if lat and lon:
         shown = area or "مكانك"
     else:
         if not area:
             return {"text": "", "places": []}
+        hits = await _geo_lookup(area)
+        if not hits:
+            return {"text": _maps_fallback(area, food), "places": []}
         try:
-            async with httpx.AsyncClient(timeout=20.0, headers=hdr) as client:
-                resp = await client.get(
-                    "https://nominatim.openstreetmap.org/search",
-                    params={"q": area, "format": "json", "limit": 1,
-                            "accept-language": "ar"})
-                if resp.status_code != 200:
-                    return {"text": "", "places": []}
-                hits = resp.json() or []
-                if not hits:
-                    return {"text": "", "places": []}
-                lat = float(hits[0]["lat"])
-                lon = float(hits[0]["lon"])
-                shown = str(hits[0].get("display_name") or area).split(",")[0].strip()
+            lat = float(hits[0]["lat"])
+            lon = float(hits[0]["lon"])
+            shown = str(hits[0].get("display_name") or area).split(",")[0].strip()
         except Exception:
-            log.debug("تحديد المنطقة فشل.", exc_info=True)
-            return {"text": "", "places": []}
+            return {"text": _maps_fallback(area, food), "places": []}
 
     kind_re = "cafe|restaurant|fast_food" if kind == "cafe" else "restaurant|fast_food|cafe"
-    query = ("[out:json][timeout:25];("
-             'node(around:7000,%f,%f)["amenity"~"%s"];'
-             'way(around:7000,%f,%f)["amenity"~"%s"];'
-             ");out center 40;") % (lat, lon, kind_re, lat, lon, kind_re)
-    try:
-        async with httpx.AsyncClient(timeout=40.0, headers=hdr) as client:
-            resp = await client.post("https://overpass-api.de/api/interpreter",
-                                     data={"data": query})
-            if resp.status_code != 200:
-                return {"text": "", "places": []}
-            data = resp.json()
-    except Exception:
-        log.debug("خريطة الأماكن فشلت.", exc_info=True)
-        return {"text": "", "places": []}
+    data = {"elements": []}
+    for radius in (7000, 25000):
+        query = ("[out:json][timeout:25];("
+                 'node(around:%d,%f,%f)["amenity"~"%s"];'
+                 'way(around:%d,%f,%f)["amenity"~"%s"];'
+                 ");out center 60;") % (radius, lat, lon, kind_re,
+                                        radius, lat, lon, kind_re)
+        try:
+            async with httpx.AsyncClient(timeout=40.0, headers=hdr) as client:
+                resp = await client.post("https://overpass-api.de/api/interpreter",
+                                         data={"data": query})
+                if resp.status_code != 200:
+                    continue
+                data = resp.json() or {"elements": []}
+        except Exception:
+            log.debug("خريطة الأماكن فشلت.", exc_info=True)
+            continue
+        if data.get("elements"):
+            break
+    if not data.get("elements"):
+        return {"text": _maps_fallback(shown, food), "places": []}
 
     rows = []
     for el in (data.get("elements") or []):
@@ -2749,7 +2811,7 @@ async def find_places(area: str, kind: str = "restaurant", *,
                      tags.get("addr:city") or ""]
         address = "، ".join([b for b in addr_bits if b]).strip(" ،")
         if not address:
-            address = "قريب من " + shown
+            address = shown or "قريب من المنطقة"
         rows.append({
             "name": name,
             "lat": float(elat),
@@ -2761,9 +2823,7 @@ async def find_places(area: str, kind: str = "restaurant", *,
             "cuisine": str(tags.get("cuisine") or "").replace(";", " / ").strip(),
         })
     if not rows:
-        return {"text": ("مفيش أماكن مسجّلة على الخريطة قريبة من " + shown +
-                         ". قول ده بصراحة واقترح عليه يدور على جوجل مابس أو يسأل أهل المكان."),
-                "places": []}
+        return {"text": _maps_fallback(shown, food), "places": []}
     def _score(row):
         name = (row["name"] or "").lower()
         cui = (row["cuisine"] or "").lower()
@@ -2787,6 +2847,97 @@ async def find_places(area: str, kind: str = "restaurant", *,
         lines.append("- " + " ".join(bits))
     lines.append("دي بيانات خريطة مفتوحة، فممكن يكون فيه أماكن مش متسجلة أو مقفلة.")
     return {"text": "\n".join(lines), "places": top}
+
+
+MEDIA_RE = re.compile(r"\[\[IMAGE:\s*([^\]\n]{1,80})\]\]")
+PLACES_RE = re.compile(r"\[\[PLACES:\s*([^\]\n]{1,120})\]\]")
+WEATHER_RE = re.compile(r"\[\[WEATHER:\s*([^\]\n]{1,60})\]\]")
+LOC_RE = re.compile(r"\[\[LOC:\s*([^\]\n]{1,120})\]\]")
+
+
+def split_media_markers(reply: str):
+    """بيشيل علامات الصور والأماكن من الرد ويرجّعهم."""
+    if not reply:
+        return reply, "", "", "", ""
+    img = ""
+    plc = ""
+    wth = ""
+    loc = ""
+    m = MEDIA_RE.search(reply)
+    if m:
+        img = m.group(1).strip()
+        reply = MEDIA_RE.sub("", reply)
+    m2 = PLACES_RE.search(reply)
+    if m2:
+        plc = m2.group(1).strip()
+        reply = PLACES_RE.sub("", reply)
+    m3 = WEATHER_RE.search(reply)
+    if m3:
+        wth = m3.group(1).strip()
+        reply = WEATHER_RE.sub("", reply)
+    m4 = LOC_RE.search(reply)
+    if m4:
+        loc = m4.group(1).strip()
+        reply = LOC_RE.sub("", reply)
+    return reply.strip(), img, plc, wth, loc
+
+
+LEFTOVER_MARKER_RE = re.compile(
+    r"\[\[\s*(?:IMAGE|PLACES|WEATHER|LOC)\s*:[^\]\n]{0,160}\]\]")
+
+
+def strip_markers(text: str) -> str:
+    """شبكة أمان: بتشيل أي علامة داخلية فضلت في رد مش بيعالج العلامات."""
+    if not text:
+        return text
+    out = LEFTOVER_MARKER_RE.sub("", text)
+    return re.sub(r"\n{3,}", "\n\n", out).strip()
+
+
+async def send_places(message: Message, area: str, food: str = "") -> None:
+    """بيجيب الأماكن ويبعت اللوكيشنات والقايمة."""
+    area = (area or "").strip()
+    if not area:
+        await message.answer("عايز مطاعم فين؟ اكتب المنطقة، أو ابعت موقعك.")
+        return
+    res = await find_places(area, "restaurant", food=food or "")
+    places = res.get("places") or []
+    if not places:
+        await message.answer(res.get("text") or "مش لاقي أماكن قريبة.")
+        return
+    for p in places[:3]:
+        try:
+            await message.answer_venue(p["lat"], p["lon"], p["name"], p["address"])
+        except Exception:
+            log.info("اللوكيشن مش راضي يتبعت: %s", p.get("name"))
+    await message.answer(res["text"])
+
+
+async def send_named_place(message: Message, name: str) -> None:
+    """بيبعت لوكيشن مكان معيّن بالاسم، ولو مش لاقيه بيبعت لينك خريطة."""
+    name = (name or "").strip()
+    if not name:
+        return
+    hits = await _geo_lookup(name, limit=3)
+    for h in (hits or []):
+        try:
+            _lat = float(h["lat"])
+            _lon = float(h["lon"])
+        except Exception:
+            continue
+        _title = str(h.get("name") or name).strip() or name
+        _addr = str(h.get("display_name") or "").strip()
+        _parts = [p.strip() for p in _addr.split(",") if p.strip()]
+        _addr = "، ".join(_parts[:3]) or name
+        try:
+            await message.answer_venue(_lat, _lon, _title[:60], _addr[:200])
+            return
+        except Exception:
+            log.info("لوكيشن %s مش راضي يتبعت.", _title)
+            continue
+    await message.answer(
+        "مش لاقي المكان ده على الخريطة المفتوحة. دوّر عليه هنا:\n"
+        "https://www.google.com/maps/search/?api=1&query=" + url_quote(name))
 
 
 async def _wiki_summary(query: str) -> str:
@@ -4838,7 +4989,7 @@ async def cmd_search(message: Message) -> None:
         await message.answer("جبت النتايج بس مش قادر أصيغها دلوقتي:\n\n"
                              + block[:3000])
         return
-    await message.answer(reply[:4000])
+    await message.answer(strip_markers(reply)[:4000])
 
 
 @router.message(Command("memory"))
@@ -5060,7 +5211,8 @@ async def on_photo(message: Message) -> None:
     reply, _esc = postprocess_reply(chat_id, reply)
     if _esc:
         await notify_owner_about(message, message.caption or "صورة")
-    await send_long(message, reply, reply_markup=voice_button_markup(chat_id, reply))
+    _clean = strip_markers(reply)
+    await send_long(message, _clean, reply_markup=voice_button_markup(chat_id, _clean))
 
 
 @router.channel_post()
@@ -5091,7 +5243,7 @@ async def on_channel_post(message: Message) -> None:
     reply, _esc = postprocess_reply(chat_id, reply)
     if _esc:
         await notify_owner_about(message, clean)
-    await send_long(message, reply)
+    await send_long(message, strip_markers(reply))
     await send_pending_song(message, chat_id)
 
 
@@ -5175,7 +5327,7 @@ async def on_sticker(message: Message) -> None:
     extra = ""
     if random.random() < 0.35:
         extra = pick_sticker(emoji, exclude=banned)
-    await send_long(message, reply)
+    await send_long(message, strip_markers(reply))
     if extra:
         try:
             await message.answer_sticker(extra)
@@ -5198,7 +5350,11 @@ def _clean_incoming(text: str) -> str:
     out = text
     for ch in _INVISIBLE:
         out = out.replace(ch, "")
-    return out.lstrip()
+    out = out.lstrip()
+    # "/maintenance/" -> "/maintenance"
+    if out.startswith("/") and " " not in out.strip():
+        out = out.strip().rstrip("/")
+    return out
 
 
 class CleanTextMiddleware(BaseMiddleware):
@@ -5223,39 +5379,69 @@ class CleanTextMiddleware(BaseMiddleware):
 #  طلب صورة: بنجيب صورة من النت ونبعتها بدل ما نقول "مش بعرف"
 # ----------------------------------------------------------------------------
 IMAGE_WORDS = ("صورة", "صوره", "صور", "photo", "picture", "image", "pic")
-IMAGE_VERBS = ("عايز", "عاوز", "هات", "ابعت", "إبعت", "جيب", "ممكن", "وريني",
-               "فرجني", "أرسل", "ارسل", "صورلي", "اعمل", "عندك", "دور", "فين")
+IMAGE_STOP = {"عايز", "عاوز", "محتاج", "هات", "هاتلي", "ابعت", "ابعتلي", "إبعت",
+              "إبعتلي", "جيب", "جبلي", "ممكن", "وريني", "فرجني", "أرسل", "ارسل",
+              "صورلي", "اعمل", "عندك", "دور", "فين", "لي", "ليا", "من", "على",
+              "لو", "سمحت", "بليز", "please", "صورة", "صوره", "صور", "صورين",
+              "صورتين", "photo", "picture", "image", "pic", "بتاع", "بتاعة",
+              "حاجة", "حاجه", "كده", "دي", "ده", "بقى"}
+
+
+def image_query(text: str) -> str:
+    """بينضّف الطلب ويسيبه الكلمة اللي تتجاب صورتها زي ما هي."""
+    t = re.sub(r"[؟?!.،,:]+", " ", (text or "").strip())
+    words = []
+    for w in t.split():
+        low = w.lower().strip("-_")
+        if not low or low in IMAGE_STOP or low.startswith("صور"):
+            continue
+        words.append(w)
+    return " ".join(words)[:120].strip()
+
+
+def _query_variants(q: str) -> list:
+    """كل الأشكال اللي ممكن حد يكتب بيها الاسم: بالـ"ال" ومن غيرها، وحروف متطابقة."""
+    q = (q or "").strip()
+    out = []
+
+    def add(x):
+        x = (x or "").strip()
+        if x and x not in out:
+            out.append(x)
+
+    add(q)
+    if q.startswith("لل") and len(q) > 4:
+        add(q[1:])               # لليفربول -> ليفربول
+        add("ال" + q[2:])        # لليفربول -> الليفربول
+    elif q.startswith("ل") and len(q) > 3:
+        add(q[1:])
+    if q.startswith("ال") and len(q) > 4:
+        add(q[2:])
+    else:
+        add("ال" + q)
+    norm = (q.replace("ة", "ه").replace("ى", "ي").replace("أ", "ا")
+             .replace("إ", "ا").replace("آ", "ا"))
+    add(norm)
+    if norm.startswith("ال") and len(norm) > 4:
+        add(norm[2:])
+    else:
+        add("ال" + norm)
+    # أخطاء الحروف اللي الناس بتكتبها: س/ص
+    if "ص" in norm:
+        add(norm.replace("ص", "س"))
+    if "س" in norm:
+        add(norm.replace("س", "ص"))
+    return out[:8]
 
 
 def wants_image(text: str) -> bool:
     t = (text or "").lower()
-    return any(w in t for w in IMAGE_WORDS) and any(v in t for v in IMAGE_VERBS)
-
-
-def image_query(text: str) -> str:
-    """بينضّف الطلب ويسيبه الكلمة اللي تتجاب صورتها."""
-    t = (text or "").strip()
-    for w in ("عايز", "عاوز", "هاتلي", "جبلي", "ابعتلي", "إبعتلي", "ممكن", "هات",
-              "ابعت", "إبعت", "جيب", "وريني", "فرجني", "أرسل", "ارسل", "صورلي",
-              "اعمل", "عندك", "دور", "فين", "ليا", "لي", "من", "على"):
-        t = t.replace(w, " ")
-    for w in IMAGE_WORDS:
-        t = t.replace(w, " ")
-    t = re.sub(r"[؟?!.،,:]+", " ", t)
-    t = re.sub(r"\s+", " ", t).strip()
-    # نشيل "لـ" و"الـ" من أول الكلمة عشان البحث يلاقي
-    words = t.split(" ")
-    if words:
-        head = words[0]
-        if head.startswith("لل"):
-            head = head[2:]
-        elif head.startswith("ل"):
-            head = head[1:]
-        if head.startswith("ال") and len(head) > 4:
-            head = head[2:]
-        words[0] = head
-        t = " ".join(w for w in words if w)
-    return t[:120]
+    if not any(w in t for w in IMAGE_WORDS):
+        return False
+    for neg in ("الصورة دي", "الصوره دي", "الصورة دي حلوة", "الصوره دي حلوه"):
+        if neg in t:
+            return False
+    return bool(image_query(text))
 
 
 async def _wiki_image(query: str) -> Optional[str]:
@@ -5263,18 +5449,17 @@ async def _wiki_image(query: str) -> Optional[str]:
     q = (query or "").strip()
     if not q:
         return None
-    tries = [q]
-    if not q.startswith("ال"):
-        tries.append("ال" + q)
-    headers = {"User-Agent": "SadiqElShidda/1.0"}
-    for lang in ("ar", "en"):
-        for term in tries:
+    variants = _query_variants(q)
+    headers = {"User-Agent": "SadiqElShidda/1.0 (telegram bot)"}
+    for lang, limit in (("ar", 3), ("en", 2)):
+        for term in variants[:limit]:
             try:
                 async with httpx.AsyncClient(timeout=12.0, headers=headers) as client:
                     resp = await client.get(
                         "https://" + lang + ".wikipedia.org/w/api.php",
-                        params={"action": "query", "format": "json", "generator": "search",
-                                "gsrsearch": term, "gsrlimit": 1, "prop": "pageimages",
+                        params={"action": "query", "format": "json",
+                                "generator": "search", "gsrsearch": term,
+                                "gsrlimit": 1, "prop": "pageimages",
                                 "piprop": "thumbnail", "pithumbsize": 1200})
                     if resp.status_code != 200:
                         continue
@@ -5288,12 +5473,19 @@ async def _wiki_image(query: str) -> Optional[str]:
     return None
 
 
+_img_cache = {}
+
+
 async def find_image(query: str) -> Optional[str]:
     """أول صورة مناسبة: ويكيبيديا، وبعدها Openverse، وبعدها كومونز."""
     if not query:
         return None
+    _key = query.strip().lower()
+    if _key in _img_cache:
+        return _img_cache[_key]
     _wiki = await _wiki_image(query)
     if _wiki:
+        _img_cache[_key] = _wiki
         return _wiki
     headers = {"User-Agent": "SadiqElShidda/1.0"}
     try:
@@ -5306,6 +5498,7 @@ async def find_image(query: str) -> Optional[str]:
                     if not url.startswith("http") or url.lower().endswith(".svg"):
                         continue
                     if int(item.get("width") or 0) >= 300:
+                        _img_cache[_key] = url
                         return url
     except Exception:
         log.debug("Openverse فشل.", exc_info=True)
@@ -5322,6 +5515,7 @@ async def find_image(query: str) -> Optional[str]:
                     info = (page.get("imageinfo") or [{}])[0]
                     url = info.get("thumburl") or info.get("url") or ""
                     if url.startswith("http"):
+                        _img_cache[_key] = url
                         return url
     except Exception:
         log.debug("ويكيميديا فشلت.", exc_info=True)
@@ -5532,6 +5726,7 @@ async def on_text(message: Message) -> None:
     if _escalated or owner_asked:
         notified = await notify_owner_about(message, user_text)
 
+    reply, _img_q, _plc, _wth, _loc = split_media_markers(reply)
     final_text = reply + streak_suffix(streak, is_new_day)
     if owner_asked and notified:
         final_text += ("\n\nبلغته إنك عايز تكلمه — هيرد عليك بنفسه هنا.")
@@ -5555,6 +5750,25 @@ async def on_text(message: Message) -> None:
         final_text += "\n\n" + MSG_ONBOARD
         mark_onboarding_asked(chat_id)
     await send_long(message, final_text)
+    if _img_q:
+        _u = await find_image(_img_q)
+        if _u:
+            try:
+                await message.answer_photo(_u, caption="دي صورة " + _img_q + " 🖼")
+            except Exception:
+                log.info("الصورة مش راضية تتبعت: %s", _u)
+        else:
+            await message.answer("مش لاقي صورة واضحة لـ " + _img_q)
+    if _plc:
+        _bits = _plc.split("|")
+        await send_places(message, _bits[0].strip(),
+                          _bits[1].strip() if len(_bits) > 1 else "")
+    if _wth:
+        _wr = await weather_report(_wth)
+        if _wr:
+            await message.answer(_wr)
+    if _loc:
+        await send_named_place(message, _loc)
     await send_voice_reply(message, chat_id, reply)
     # لو طلب فيديو والموديل مكتبش العلامة، بنجيبه بنفسنا.
     if not _pending_video.get(chat_id) and wants_video(user_text):
@@ -5616,10 +5830,32 @@ async def on_voice(message: Message) -> None:
         return
 
     reply, _esc = postprocess_reply(chat_id, reply)
+    reply, _img_q, _plc, _wth, _loc = split_media_markers(reply)
     if _esc:
         await notify_owner_about(message, message.caption or "رسالة صوتية")
-    await send_long(message, reply)
-    await send_voice_reply(message, chat_id, reply)
+    if reply:
+        await send_long(message, reply)
+    if _img_q:
+        _u = await find_image(_img_q)
+        if _u:
+            try:
+                await message.answer_photo(_u, caption="دي صورة " + _img_q + " 🖼")
+            except Exception:
+                log.info("الصورة مش راضية تتبعت: %s", _u)
+        else:
+            await message.answer("مش لاقي صورة واضحة لـ " + _img_q)
+    if _plc:
+        _bits = _plc.split("|")
+        await send_places(message, _bits[0].strip(),
+                          _bits[1].strip() if len(_bits) > 1 else "")
+    if _wth:
+        _wr = await weather_report(_wth)
+        if _wr:
+            await message.answer(_wr)
+    if _loc:
+        await send_named_place(message, _loc)
+    if reply:
+        await send_voice_reply(message, chat_id, reply)
     await send_pending_song(message, chat_id)
     await send_pending_video(message, chat_id)
 
@@ -6206,6 +6442,7 @@ async def main() -> None:
         log.warning("تحميل الستيكرز فشل — البوت هيكمّل من غيرها.", exc_info=True)
     print("\n  البوت شغال ✅  —  سيب الخدمة شغالة على Render.\n")
 
+    nudge_task = None
     state_task = asyncio.create_task(state_loop())
     checkin_task = asyncio.create_task(checkin_loop(bot))
     nudge_task = asyncio.create_task(nudge_loop(bot))
@@ -6237,7 +6474,8 @@ async def main() -> None:
     finally:
         state_task.cancel()
         checkin_task.cancel()
-        nudge_task.cancel()
+        if nudge_task is not None:
+            nudge_task.cancel()
         await bot.session.close()
         for _client in list(_clients.values()):
             if not _client.is_closed:
