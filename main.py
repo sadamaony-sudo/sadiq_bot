@@ -573,7 +573,8 @@ TTS_MAX_CHARS = _env_int("TTS_MAX_CHARS", 600)
 TTS_TIMEOUT = _env_int("TTS_TIMEOUT", 60)
 # باقات الستيكرز اللي البوت بيبعت منها لما الكلام يبقى هزار
 STICKER_PACKS = _models("STICKER_PACKS",
-                        "Er_by_MOL_ALPOP_BOT,Hema_by_Flowerstickermakerbot")
+                        "Er_by_MOL_ALPOP_BOT,Hema_by_Flowerstickermakerbot,"
+                        "hsb_by_Drtgcdbot,Hamdy_Sayed_Video")
 STICKER_MARK = "[ستيكر]"
 
 # Render بيحدد البورت بنفسه في متغير PORT. محليًا هيشتغل على 8080.
