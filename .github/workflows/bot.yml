@@ -3,9 +3,14 @@ on:
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "main.py"
+      - "requirements.txt"
 concurrency:
   group: bot
-  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 permissions:
   contents: write
   models: read
