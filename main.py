@@ -192,8 +192,10 @@ SYSTEM_PROMPT = """
 - بتشرح وتبسّط، بتحل مسائل، بتكتب كود كامل جاهز، بتكتب رسايل وإيميلات، بتلخص،
   بتخطط، وبتدي خطوات عملية.
 - بتترجم بين أي لغتين، وبتعلّم اللغات خطوة خطوة.
-- عندك أوامر: /help و/usage و/settings و/memory و/forget و/myid و/reminders و/subscribe و/course.
-- /course ده كورس تداول من ١٤ درس. لو حد سأل عن التداول أو التحويل من بينانس أو فودافون كاش، قوله يكتب /course ويبدأ من الأول.
+- عندك أوامر: /help و/usage و/settings و/memory و/forget و/myid و/reminders و/subscribe.
+- لو حد طلب يتعلم التداول ("علمني التداول"، "عايز أتعلم أتداول"، "ابدأ من الأول")،
+  علمه بنفسك درس درس من دروس الكورس اللي في المرجع: درس واحد في الرد، ببساطة،
+  وفي الآخر اسأله لو عايز اللي بعده. متقولوش يكتب أمر ولا /course.
 
 النت والطقس — دي حاجة مهمة:
 - عندك نت وبحث وطقس. لو وصلتك نتايج بحث في السيستم، استخدمها وقول إنها من بحث حديث.
@@ -3440,6 +3442,26 @@ KB["trading"] = (
 )
 
 
+_LEARN_WORDS = ("علمني", "علمنى", "اتعلم", "أتعلم", "اتعلمني", "كورس", "درس", "دروس",
+                "اشرحلي", "شرحلي", "ابدأ من الأول", "ابدا من الاول", "من الأول",
+                "من الاول", "فهمني", "عايز افهم")
+_TRADE_WORDS = ("تداول", "تريدنج", "trading", "بينانس", "binance", "كربتو", "كريبتو",
+                "عملات", "فوركس", "شارت", "فيوتشر", "رفع مالي")
+
+
+def course_block(text: str) -> str:
+    """لو حد عايز يتعلم التداول، بنديله دروس الكورس عشان يعلّمه منها درس درس."""
+    low = normalize_ar(text or "").lower()
+    if not any(w in low for w in _LEARN_WORDS):
+        return ""
+    if not any(w in low for w in _TRADE_WORDS):
+        return ""
+    lines = ["دروس كورس التداول (علّمه منها درس درس، مش كلهم مرة واحدة):"]
+    for i, (title, body) in enumerate(TRADING_COURSE, 1):
+        lines.append("%d) %s\n%s" % (i, title, body))
+    return "\n\n".join(lines)
+
+
 def kb_block(text: str) -> str:
     """بيرجّع باب المرجع اللي يخص السؤال، أو اتنين بالكتير."""
     low = normalize_ar(text or "").lower()
@@ -3497,6 +3519,9 @@ def build_messages(chat_id: int, user_text: str, *, reply_context: str = "",
             + search_block
         )
     _kb = kb_block(user_text)
+    _course = course_block(user_text)
+    if _course:
+        system_lines.append(_course)
     if _kb:
         system_lines.append(
             "المرجع ده للكلام اللي انت عارفه في الموضوع اللي بيسأل عنه. "
@@ -5157,40 +5182,6 @@ async def cmd_help(message: Message) -> None:
     await message.answer(MSG_HELP)
 
 
-_AR_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
-
-
-@router.message(Command("course"))
-async def cmd_course(message: Message) -> None:
-    """كورس التداول: /course يعرض الدروس، و/course 3 يبعت الدرس التالت."""
-    total = len(TRADING_COURSE)
-    parts = (message.text or "").split(maxsplit=1)
-    raw = (parts[1] if len(parts) > 1 else "").translate(_AR_DIGITS).strip()
-    try:
-        n = int(raw)
-    except Exception:
-        n = 0
-    if n <= 0:
-        lines = ["كورس التداول — %d درس:" % total]
-        for i, (title, _body) in enumerate(TRADING_COURSE, 1):
-            lines.append("%d. %s" % (i, re.sub(r"^\s*\d+\s*[.)-]\s*", "", title)))
-        lines.append("")
-        lines.append("اكتب /course 1 تبدأ من الأول، وكل درس بيقولك اللي بعده.")
-        await send_long(message, "\n".join(lines))
-        return
-    if n > total:
-        await message.answer("الكورس %d درس بس." % total)
-        return
-    title, body = TRADING_COURSE[n - 1]
-    title = re.sub(r"^\s*\d+\s*[.)-]\s*", "", title)
-    text = "الدرس %d من %d: %s\n\n%s" % (n, total, title, body)
-    if n < total:
-        text += "\n\nلما تخلص، اكتب /course %d" % (n + 1)
-    else:
-        text += "\n\nخلصت الكورس. لو حابب ترجع لدرس معين اكتب رقمه."
-    await send_long(message, text)
-
-
 @router.message(Command("usage"))
 async def cmd_usage(message: Message) -> None:
     text_used, photo_used = get_usage(message.chat.id)
@@ -6614,7 +6605,6 @@ async def set_bot_commands(bot: Bot) -> None:
         BotCommand(command="start", description="نبدأ من الأول"),
         BotCommand(command="help", description="الأوامر والمساعدة"),
         BotCommand(command="usage", description="استخدامك النهارده"),
-        BotCommand(command="settings", description="التوقيت وطول الرد"),
         BotCommand(command="voice", description="الرد الصوتي مفتوح/مقفول"),
         BotCommand(command="memory", description="اللي البوت فاكره عنك"),
         BotCommand(command="reminders", description="مواعيدك اللي فاكرها"),
@@ -6625,6 +6615,7 @@ async def set_bot_commands(bot: Bot) -> None:
         BotCommand(command="name", description="غيّر اسمك عندي"),
     ]
     owner_only = [
+        BotCommand(command="settings", description="التوقيت وطول الرد"),
         BotCommand(command="subs", description="أرقام البوت"),
         BotCommand(command="grant", description="اشتراك لحد"),
         BotCommand(command="revoke", description="تشيل اشتراك"),
