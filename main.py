@@ -503,13 +503,15 @@ _add_provider("openrouter", _env("OPENROUTER_BASE_URL", "https://openrouter.ai/a
 # GitHub Models اتقفل خلاص في ٣٠ يوليو ٢٠٢٦، ومبقى شغال حتى للحسابات القديمة.
 # فشفناه من القايمة: كان بياخد وقت في كل رسالة وبيرجع "OK" بدل رد.
 
-# الترتيب بيحدد مين بيتجرب الأول. جرو أسرع واحد في الرد، فبنبدأ بيه؛
-# جيميني أبطأ بس أقوى في العربي، فبيقى بديل لو الأول خلص.
-_PREFERRED_ORDER = ("groq", "gemini", "openrouter")
+# الترتيب بيحدد مين بيتجرب الأول.
+# كنا بنبدأ بجرو لأنه أسرع، بس البرومبت بتاع البوت بقى أكبر من حد جرو
+# (٧-٨ آلاف توكن في الدقيقة) فبقى بيرجع 413 في كل رسالة، وكل رد كان بياخد
+# لفة على الفاضي قبل ما يوصل لجيميني. فبقى جيميني الأول، وجرو احتياطي.
+_PREFERRED_ORDER = ("gemini", "groq", "openrouter")
 PROVIDERS.sort(key=lambda _p: _PREFERRED_ORDER.index(_p["name"])
                if _p["name"] in _PREFERRED_ORDER else 99)
 
-DAILY_TEXT_LIMIT = _env_int("DAILY_TEXT_LIMIT", 20)
+DAILY_TEXT_LIMIT = _env_int("DAILY_TEXT_LIMIT", 0)   # 0 = مفتوح، من غير حد يومي
 DAILY_IMAGE_LIMIT = _env_int("DAILY_IMAGE_LIMIT", 30)   # صور بنبص عليها في اليوم
 
 # الرد بيظهر حرف حرف، والرياكشن على رسايلك. أي مشكلة بتقفلها لوحدها.
@@ -4884,8 +4886,9 @@ async def cmd_usage(message: Message) -> None:
     text_used, photo_used = get_usage(message.chat.id)
     lines = [
         "استخدامك النهارده:",
-        f"• الرسائل: {text_used} من {DAILY_TEXT_LIMIT} "
-        f"(فاضل {max(0, DAILY_TEXT_LIMIT - text_used)})",
+        (f"• الرسائل: {text_used} من غير حد" if DAILY_TEXT_LIMIT <= 0
+         else f"• الرسائل: {text_used} من {DAILY_TEXT_LIMIT} "
+              f"(فاضل {max(0, DAILY_TEXT_LIMIT - text_used)})"),
         f"• الصور: {photo_used} من {DAILY_IMAGE_LIMIT} "
         f"(فاضل {max(0, DAILY_IMAGE_LIMIT - photo_used)})",
         "",
@@ -5230,7 +5233,7 @@ async def on_channel_post(message: Message) -> None:
     if not (auto or mentions_bot(message) or calls_bot(text)):
         return
     text_used, _ = get_usage(chat_id)
-    if text_used >= DAILY_TEXT_LIMIT:
+    if DAILY_TEXT_LIMIT > 0 and text_used >= DAILY_TEXT_LIMIT:
         return
     if not any_models_available():
         return
@@ -5265,7 +5268,7 @@ async def on_sticker(message: Message) -> None:
         return
     emoji = getattr(message.sticker, "emoji", "") or ""
     text_used, _ = get_usage(chat_id)
-    if text_used >= DAILY_TEXT_LIMIT and not is_owner(message):
+    if DAILY_TEXT_LIMIT > 0 and text_used >= DAILY_TEXT_LIMIT and not is_owner(message):
         return
     if not any_models_available():
         return
@@ -5612,7 +5615,7 @@ async def on_text(message: Message) -> None:
         return
 
     text_used, _ = get_usage(chat_id)
-    if text_used >= DAILY_TEXT_LIMIT and not is_owner(message):
+    if DAILY_TEXT_LIMIT > 0 and text_used >= DAILY_TEXT_LIMIT and not is_owner(message):
         await message.answer(MSG_CAP_TEXT.format(limit=DAILY_TEXT_LIMIT))
         return
     if not any_models_available():
@@ -5796,7 +5799,7 @@ async def on_voice(message: Message) -> None:
         await message.answer(MSG_VOICE_TOO_LONG)
         return
     text_used, _ = get_usage(chat_id)
-    if text_used >= DAILY_TEXT_LIMIT and not is_owner(message):
+    if DAILY_TEXT_LIMIT > 0 and text_used >= DAILY_TEXT_LIMIT and not is_owner(message):
         await message.answer(MSG_CAP_TEXT.format(limit=DAILY_TEXT_LIMIT))
         return
     if not any_models_available():
